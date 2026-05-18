@@ -50,7 +50,7 @@ This is the up-to-date official implementation of KVCOMM in the paper, [**KVCOMM
 ```bash
 git clone https://github.com/FastMAS/KVCOMM
 cd KVCOMM
-conda create -n kvcomm python==3.10
+conda create -n kv python==3.10
 conda activate kvcomm
 pip install -r requirements.txt
 ```
@@ -77,7 +77,7 @@ python experiments/run_mmlu.py --mode FullConnected --agent_names AnalyzeAgent -
 ```
 To run the KVCOMM method on MMLU under the 3-agent setting with Llama-3.1-8B-Instruct, the script is:
 ```bash
-python experiments/run_mmlu.py --mode FullConnected --agent_names AnalyzeAgent --agent_nums 3 --llm_name meta-llama/Llama-3.1-8B-Instruct --output_dir ./runs/mmlu_kvcomm --execution_mode allow_kv_reuse --kv-threshold 0.3 --kv-max-anchor-num 20 --kv-window-size 5
+python experiments/run_mmlu.py --mode FullConnected --agent_names AnalyzeAgent --agent_nums 3 --llm_name Qwen/Qwen2.5-7B-Instruct --output_dir ./runs/mmlu_kvcomm --execution_mode allow_kv_reuse --kv-threshold 0.3 --kv-max-anchor-num 20 --kv-window-size 5
 ```
 </details>
 

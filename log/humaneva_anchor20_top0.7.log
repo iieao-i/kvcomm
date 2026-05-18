@@ -1,0 +1,17 @@
+nohup: ignoring input
+usage: run_humaneval.py [-h] [--dataset_json DATASET_JSON]
+                        [--llm_name LLM_NAME]
+                        [--mode {DirectAnswer,FullConnected,Random,Chain,Debate,Layered,Star}]
+                        [--batch_size BATCH_SIZE] [--domain DOMAIN]
+                        [--agent_names AGENT_NAMES [AGENT_NAMES ...]]
+                        [--agent_nums AGENT_NUMS [AGENT_NUMS ...]]
+                        [--decision_method DECISION_METHOD]
+                        [--execution_mode {default,allow_kv_reuse}]
+                        [--output_dir OUTPUT_DIR] [--prefix PREFIX]
+                        [--kv-threshold KV_THRESHOLD]
+                        [--kv-max-anchor-num KV_MAX_ANCHOR_NUM]
+                        [--kv-window-size KV_WINDOW_SIZE]
+                        [--kv-top-k KV_TOP_K]
+                        [--kv-thread-workers KV_THREAD_WORKERS]
+                        [--kv-worker-timeout KV_WORKER_TIMEOUT]
+run_humaneval.py: error: argument --kv-top-k: invalid int value: '0.7'
