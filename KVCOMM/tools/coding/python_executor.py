@@ -72,21 +72,19 @@ def execute_code_get_return(code: str, timeout: int = 5, require_code_block: boo
         return "No executable Python code found."
 
     def _runner(q):
-        local_vars = {}
+        exec_env = {}
         try:
-
-            exec(textwrap.dedent(code), {}, local_vars)
-            if "answer" not in local_vars:
+            exec(textwrap.dedent(code), exec_env, exec_env)
+            if "answer" not in exec_env:
                 q.put("No variable is named answer.")
                 return
-            res = local_vars.get("answer")
+            res = exec_env.get("answer")
 
             if callable(res):
                 res = res()
 
             q.put(res)
         except Exception:
-
             q.put(f"Error occurred:\n{traceback.format_exc()}")
 
     q = mp.Queue()
