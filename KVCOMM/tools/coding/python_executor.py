@@ -5,6 +5,7 @@ from typing import List
 from KVCOMM.tools.coding.executor_utils import function_with_timeout
 from KVCOMM.tools.coding.executor_types import ExecuteResult, Executor
 import multiprocessing as mp
+import re
 import textwrap
 import traceback
 import queue
@@ -40,13 +41,44 @@ def get_output(func: str, assert_statement: str, timeout: int = 5) -> str:
 
 
 
-def execute_code_get_return(code: str, timeout: int = 5):
+_PYTHON_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.IGNORECASE | re.DOTALL)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+
+
+def extract_executable_python(text: str, require_code_block: bool = False) -> str:
+    """Extract executable Python from model output."""
+    if not isinstance(text, str):
+        return ""
+
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    cleaned = re.sub(r"</?think>", "", cleaned, flags=re.IGNORECASE)
+
+    matches = _PYTHON_BLOCK_RE.findall(cleaned)
+    if matches:
+        return textwrap.dedent(matches[-1]).strip()
+
+    if require_code_block:
+        return ""
+
+    return textwrap.dedent(cleaned).strip()
+
+
+def execute_code_get_return(code: str, timeout: int = 5, require_code_block: bool = False):
     """在子进程执行 code，超过 timeout 秒直接终止，并返回 answer 变量（或错误信息）。"""
+    code = extract_executable_python(code, require_code_block=require_code_block)
+    if require_code_block and not code:
+        return "No executable Python code block found."
+    if not code:
+        return "No executable Python code found."
+
     def _runner(q):
         local_vars = {}
         try:
 
             exec(textwrap.dedent(code), {}, local_vars)
+            if "answer" not in local_vars:
+                q.put("No variable is named answer.")
+                return
             res = local_vars.get("answer")
 
             if callable(res):

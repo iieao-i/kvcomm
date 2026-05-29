@@ -1,12 +1,22 @@
+
 import asyncio
 from typing import Any,Dict
 from KVCOMM.graph.node import Node
 from KVCOMM.agents.agent_registry import AgentRegistry
+from KVCOMM.agents.output_compaction import compact_agent_output
 from KVCOMM.llm.llm_registry import LLMRegistry
 from KVCOMM.prompt.prompt_set_registry import PromptSetRegistry
 from KVCOMM.tools.coding.python_executor import execute_code_get_return
 from KVCOMM.llm.config import KVCommConfig
 from KVCOMM.utils.log import logger
+
+
+def _summarize_code_answer(answer):
+    if isinstance(answer, str) and answer.startswith("Error occurred:"):
+        lines = [line.strip() for line in answer.splitlines() if line.strip()]
+        return f"Code execution failed: {lines[-1] if lines else 'unknown error'}"
+    return answer
+
 
 @AgentRegistry.register('MathSolver')
 class MathSolver(Node):
@@ -48,9 +58,7 @@ class MathSolver(Node):
                 for agent_id, info in spatial_info.items():
                     if info["role"] != "Programming Expert":
                         continue
-                    answer = execute_code_get_return(
-                        info["output"].lstrip("```python\n").rstrip("\n```")
-                    )
+                    answer = execute_code_get_return(info["output"], require_code_block=True)
                     self.llm.update_condition_anchor(
                         request_uid=request_uid,
                         owner_agent_id=agent_id,
@@ -83,7 +91,7 @@ class MathSolver(Node):
             spatial_str = ""
             temporal_str = ""
             for id, info in spatial_info.items():
-                agent_output = info["output"] if len(info["output"]) > 0 else "{agent_" + id + "_current}"
+                agent_output = compact_agent_output(info["output"]) if len(info["output"]) > 0 else "{agent_" + id + "_current}"
                 if info["role"] == "Programming Expert":
                     agent_output += "\n the result is {condition_" + id + "_current}"
                 spatial_str += (
@@ -91,7 +99,7 @@ class MathSolver(Node):
                     f"{agent_output}\n\n"
                 )
             for id, info in temporal_info.items():
-                agent_output = info["output"] if len(info["output"]) > 0 else "{agent_" + id + "_history}"
+                agent_output = compact_agent_output(info["output"]) if len(info["output"]) > 0 else "{agent_" + id + "_history}"
                 temporal_str += (
                     f"Agent {id} as a {info['role']} his answer to this question was:\n\n"
                     f"{agent_output}\n\n"
@@ -114,9 +122,9 @@ class MathSolver(Node):
         temporal_str = ""
         user_prompt = self.prompt_set.get_answer_prompt(question=raw_inputs["task"],role=self.role)
         for id, info in spatial_info.items():
-            spatial_str += f"Agent {id} as a {info['role']} his answer to this question is:\n\n{info['output']}\n\n"
+            spatial_str += f"Agent {id} as a {info['role']} his answer to this question is:\n\n{compact_agent_output(info['output'])}\n\n"
         for id, info in temporal_info.items():
-            temporal_str += f"Agent {id} as a {info['role']} his answer to this question was:\n\n{info['output']}\n\n"
+            temporal_str += f"Agent {id} as a {info['role']} his answer to this question was:\n\n{compact_agent_output(info['output'])}\n\n"
         user_prompt += f"At the same time, there are the following responses to the same question for your reference:\n\n{spatial_str} \n\n" if len(spatial_str) else ""
         user_prompt += f"In the last round of dialogue, there were the following responses to the same question for your reference: \n\n{temporal_str}" if len(temporal_str) else ""
         return {"system_prompt": system_prompt, "user_prompt": user_prompt}
@@ -163,7 +171,7 @@ class MathSolver(Node):
                 agent_role=self.role,
             )
             if self.role == "Programming Expert":
-                answer = execute_code_get_return(result.text.lstrip("```python\n").rstrip("\n```"))
+                answer = _summarize_code_answer(execute_code_get_return(result.text, require_code_block=True))
                 result.text += f"\nthe answer is {answer}"
             return result
 
@@ -192,6 +200,6 @@ class MathSolver(Node):
         )
 
         if self.role == "Programming Expert":
-            answer = execute_code_get_return(result.text.split("```python\n")[-1].split("\n```")[0])
+            answer = _summarize_code_answer(execute_code_get_return(result.text, require_code_block=True))
             result.text += f"\nthe answer is {answer}"
         return input['task'], result
