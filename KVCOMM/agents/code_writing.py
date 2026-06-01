@@ -1,10 +1,11 @@
+
 import asyncio
 from typing import Any,Dict
 from KVCOMM.graph.node import Node
 from KVCOMM.agents.agent_registry import AgentRegistry
 from KVCOMM.llm.llm_registry import LLMRegistry
 from KVCOMM.prompt.prompt_set_registry import PromptSetRegistry
-from KVCOMM.tools.coding.python_executor import PyExecutor
+from KVCOMM.tools.coding.python_executor import PyExecutor, extract_executable_python
 from KVCOMM.llm.config import KVCommConfig
 from KVCOMM.utils.metrics import GenerationResult
 from KVCOMM.utils.log import logger
@@ -55,7 +56,7 @@ class CodeWriting(Node):
                         agent_mem = self.llm._ensure_agent_memory(agent_id)
                         if raw_inputs['task'] in agent_mem.get('condition', {}):
                             continue
-                        code = info['output'].split("```python\n")[-1].split("\n```")[0]
+                        code = extract_executable_python(info['output'])
                         is_solved, feedback, _ = PyExecutor().execute(code, self.internal_tests, timeout=1)
                         condition_text = (
                             "Whether it passes internal testing?\n"
@@ -136,14 +137,14 @@ class CodeWriting(Node):
         temporal_str = ""
         for id, info in spatial_info.items():
             if info['output'].startswith("```python") and info['output'].endswith("```") and self.role != 'Normal Programmer' and self.role != 'Stupid Programmer':
-                output = info['output'].split("```python\n")[-1].split("\n```")[0]
+                output = extract_executable_python(info['output'])
                 is_solved, feedback, state = PyExecutor().execute(output, self.internal_tests, timeout=10)
                 spatial_str += f"Agent {id} as a {info['role']}:\n\nThe code written by the agent is:\n\n{info['output']}\n\n Whether it passes internal testing?\n{is_solved}.\n\nThe feedback is:\n\n {feedback}.\n\n"
             else:
                 spatial_str += f"Agent {id} as a {info['role']} provides the following info: {info['output']}\n\n"
         for id, info in temporal_info.items():
             if info['output'].startswith("```python") and info['output'].endswith("```") and self.role != 'Normal Programmer' and self.role != 'Stupid Programmer':
-                output = info['output'].split("```python\n")[-1].split("\n```")[0]
+                output = extract_executable_python(info['output'])
                 is_solved, feedback, state = PyExecutor().execute(output, self.internal_tests, timeout=10)
                 temporal_str += f"Agent {id} as a {info['role']}:\n\nThe code written by the agent is:\n\n{info['output']}\n\n Whether it passes internal testing? {is_solved}.\n\nThe feedback is:\n\n {feedback}.\n\n"
             else:

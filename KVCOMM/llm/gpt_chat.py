@@ -10,6 +10,7 @@ Key concepts:
 - Placeholder: Markers in the prompt whose content is populated per request.
 - Anchor: A remembered KV delta used to adjust prefix/payload caches.
 """
+
 from typing import List, Union, Optional, Dict, Any, Tuple
 import json
 from tenacity import retry, wait_random_exponential, stop_after_attempt
@@ -58,7 +59,7 @@ def _hf_model_load_kwargs(model_name: str) -> Tuple[torch.dtype, Optional[str]]:
     """
     if torch.cuda.is_available():
         mn = model_name.lower()
-        if "llama" in mn:
+        if "awq" in mn or "llama" in mn:
             dtype = torch.float16
         elif torch.cuda.is_bf16_supported():
             dtype = torch.bfloat16
@@ -1088,8 +1089,12 @@ class LLMChat(LLM):
                 safe_prompt_text,
             )
             generation_kwargs = {
-                "do_sample": False,
+                "do_sample": True,
                 "temperature": temperature,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
+                "repetition_penalty": 1.1,
                 "max_new_tokens": max_tokens,
                 "return_dict_in_generate": True,
                 "return_legacy_cache": False,
@@ -1345,8 +1350,12 @@ class LLMChat(LLM):
 
         generation_kwargs: Dict[str, Any] = {
             "max_length": max_tokens + prefix_token_length,
-            "do_sample": False,
+            "do_sample": True,
             "temperature": temperature,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "repetition_penalty": 1.1,
             "return_legacy_cache": False,
             "return_dict_in_generate": True,
         }
@@ -1667,8 +1676,12 @@ class LLMChat(LLM):
         generation_kwargs: Dict[str, Any] = {
             "max_length": max_tokens + prefix_token_length,
             "min_new_tokens": min_tokens,
-            "do_sample": False,
+            "do_sample": True,
             "temperature": temperature,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "repetition_penalty": 1.1,
             "return_legacy_cache": False,
             "return_dict_in_generate": True,
         }

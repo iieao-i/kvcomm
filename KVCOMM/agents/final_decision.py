@@ -1,10 +1,12 @@
+
 import asyncio
 from typing import Any, Dict, List
 from KVCOMM.graph.node import Node
 from KVCOMM.agents.agent_registry import AgentRegistry
+from KVCOMM.agents.output_compaction import compact_agent_output
 from KVCOMM.llm.llm_registry import LLMRegistry
 from KVCOMM.prompt.prompt_set_registry import PromptSetRegistry
-from KVCOMM.tools.coding.python_executor import execute_code_get_return, PyExecutor
+from KVCOMM.tools.coding.python_executor import execute_code_get_return, extract_executable_python, PyExecutor
 from KVCOMM.llm.config import KVCommConfig
 from KVCOMM.utils.metrics import GenerationResult
 from KVCOMM.utils.log import logger
@@ -124,20 +126,18 @@ class FinalWriteCode(Node):
                     cond_text: str | None = None
                     cond_prefix: str | None = None
 
-                    if self.domain == "gsm8k" and info["role"] == "Programming Expert":
-                        answer = execute_code_get_return(
-                            info["output"].split("```python\n")[-1].split("\n```")[0]
-                        )
+                    if self.domain in {"gsm8k", "mmlu", "aime"} and info["role"] == "Programming Expert":
+                        answer = execute_code_get_return(info["output"], require_code_block=True)
                         if answer is None:
                             answer = "No variable is named answer."
-                        cond_text = f"the answer is {answer}"
-                        cond_prefix = "the answer is "
+                        cond_text = f"the result is {answer}"
+                        cond_prefix = "the result is "
                     elif (
                         self.domain == "humaneval"
                         and self.role not in {"Normal Programmer", "Stupid Programmer"}
                         and info["role"] != "Algorithm Designer"
                     ):
-                        code = info["output"].split("```python\n")[-1].split("\n```")[0]
+                        code = extract_executable_python(info["output"])
                         is_solved, feedback, _ = PyExecutor().execute(
                             code, getattr(self, "internal_tests", []), timeout=10
                         )
@@ -184,9 +184,9 @@ class FinalWriteCode(Node):
             decision_few_shot = self.prompt_set.get_decision_few_shot()
 
             spatial_str = ""
-            if self.domain in {"gsm8k", "mmlu"}:
+            if self.domain in {"gsm8k", "mmlu", "aime"}:
                 for agent_id, info in spatial_info.items():
-                    agent_output = info["output"] if info["output"] else "{agent_" + agent_id + "_current}"
+                    agent_output = compact_agent_output(info["output"]) if info["output"] else "{agent_" + agent_id + "_current}"
                     if info["role"] == "Programming Expert":
                         agent_output += "\n the result is {condition_" + agent_id + "_current}"
                     spatial_str += (
@@ -194,7 +194,7 @@ class FinalWriteCode(Node):
                     )
             elif self.domain == "humaneval":
                 for agent_id, info in spatial_info.items():
-                    agent_output = info["output"] if info["output"] else "{agent_" + agent_id + "_current}"
+                    agent_output = compact_agent_output(info["output"]) if info["output"] else "{agent_" + agent_id + "_current}"
                     if (
                         self.role not in {"Normal Programmer", "Stupid Programmer"}
                         and info["role"] != "Algorithm Designer"
@@ -225,25 +225,23 @@ class FinalWriteCode(Node):
         system_prompt = f"{system_prompt}.\n {self.constraint}"
         prefix_text = kwargs.get("prefix", "")
         spatial_str = ""
-        if self.domain in {"gsm8k", "mmlu"}:
+        if self.domain in {"gsm8k", "mmlu", "aime"}:
             for agent_id, info in spatial_info.items():
-                agent_output = info["output"]
+                agent_output = compact_agent_output(info["output"])
                 if info["role"] == "Programming Expert":
-                    answer = execute_code_get_return(
-                        info["output"].split("```python\n")[-1].split("\n```")[0]
-                    )
+                    answer = execute_code_get_return(info["output"], require_code_block=True)
                     agent_output += f"\n the result is {answer}"
                 spatial_str += (
                     f"Agent {agent_id}, role is {info['role']}, output is:\n\n {agent_output}\n\n"
                 )
         elif self.domain == "humaneval":
             for agent_id, info in spatial_info.items():
-                agent_output = info["output"]
+                agent_output = compact_agent_output(info["output"])
                 if (
                     self.role not in {"Normal Programmer", "Stupid Programmer"}
                     and info["role"] != "Algorithm Designer"
                 ):
-                    code = info["output"].split("```python\n")[-1].split("\n```")[0]
+                    code = extract_executable_python(info["output"])
                     is_solved, feedback, _ = PyExecutor().execute(
                         code, getattr(self, "internal_tests", []), timeout=10
                     )
@@ -381,20 +379,18 @@ class FinalRefer(Node):
                     cond_text: str | None = None
                     cond_prefix: str | None = None
 
-                    if self.domain == "gsm8k" and info["role"] == "Programming Expert":
-                        answer = execute_code_get_return(
-                            info["output"].split("```python\n")[-1].split("\n```")[0]
-                        )
+                    if self.domain in {"gsm8k", "mmlu", "aime"} and info["role"] == "Programming Expert":
+                        answer = execute_code_get_return(info["output"], require_code_block=True)
                         if answer is None:
                             answer = "No variable is named answer."
-                        cond_text = f"the answer is {answer}"
-                        cond_prefix = "the answer is "
+                        cond_text = f"the result is {answer}"
+                        cond_prefix = "the result is "
                     elif (
                         self.domain == "humaneval"
                         and self.role not in {"Normal Programmer", "Stupid Programmer"}
                         and info["role"] != "Algorithm Designer"
                     ):
-                        code = info["output"].split("```python\n")[-1].split("\n```")[0]
+                        code = extract_executable_python(info["output"])
                         is_solved, feedback, _ = PyExecutor().execute(
                             code, getattr(self, "internal_tests", []), timeout=10
                         )
@@ -441,9 +437,9 @@ class FinalRefer(Node):
             decision_few_shot = self.prompt_set.get_decision_few_shot()
 
             spatial_str = ""
-            if self.domain in {"gsm8k", "mmlu"}:
+            if self.domain in {"gsm8k", "mmlu", "aime"}:
                 for agent_id, info in spatial_info.items():
-                    agent_output = info["output"] if info["output"] else "{agent_" + agent_id + "_current}"
+                    agent_output = compact_agent_output(info["output"]) if info["output"] else "{agent_" + agent_id + "_current}"
                     if info["role"] == "Programming Expert":
                         agent_output += "\n the result is {condition_" + agent_id + "_current}"
                     spatial_str += (
@@ -451,7 +447,7 @@ class FinalRefer(Node):
                     )
             elif self.domain == "humaneval":
                 for agent_id, info in spatial_info.items():
-                    agent_output = info["output"] if info["output"] else "{agent_" + agent_id + "_current}"
+                    agent_output = compact_agent_output(info["output"]) if info["output"] else "{agent_" + agent_id + "_current}"
                     if (
                         self.role not in {"Normal Programmer", "Stupid Programmer"}
                         and info["role"] != "Algorithm Designer"
@@ -482,25 +478,23 @@ class FinalRefer(Node):
         system_prompt = f"{system_prompt}.\n {self.constraint}"
         prefix_text = kwargs.get("prefix", "")
         spatial_str = ""
-        if self.domain in {"gsm8k", "mmlu"}:
+        if self.domain in {"gsm8k", "mmlu", "aime"}:
             for agent_id, info in spatial_info.items():
-                agent_output = info["output"]
+                agent_output = compact_agent_output(info["output"])
                 if info["role"] == "Programming Expert":
-                    answer = execute_code_get_return(
-                        info["output"].split("```python\n")[-1].split("\n```")[0]
-                    )
+                    answer = execute_code_get_return(info["output"], require_code_block=True)
                     agent_output += f"\n the result is {answer}"
                 spatial_str += (
                     f"Agent {agent_id}, role is {info['role']}, output is:\n\n {agent_output}\n\n"
                 )
         elif self.domain == "humaneval":
             for agent_id, info in spatial_info.items():
-                agent_output = info["output"]
+                agent_output = compact_agent_output(info["output"])
                 if (
                     self.role not in {"Normal Programmer", "Stupid Programmer"}
                     and info["role"] != "Algorithm Designer"
                 ):
-                    code = info["output"].split("```python\n")[-1].split("\n```")[0]
+                    code = extract_executable_python(info["output"])
                     is_solved, feedback, _ = PyExecutor().execute(
                         code, getattr(self, "internal_tests", []), timeout=10
                     )
