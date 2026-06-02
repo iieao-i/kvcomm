@@ -409,12 +409,43 @@ def _to_device(cache: DynamicCache, device: Union[str, torch.device]) -> Dynamic
     return cache
 
 
+def _copy_cache_to_device(cache: DynamicCache, device: Union[str, torch.device]) -> DynamicCache:
+    """Copy a DynamicCache while moving tensors directly to the target device."""
+    new_cache = type(cache)()
+    if _is_layered_cache(cache):
+        new_cache.layers = []
+        for original_layer in cache.layers:
+            cloned_layer = copy.copy(original_layer)
+            if isinstance(getattr(original_layer, "keys", None), torch.Tensor):
+                cloned_layer.keys = original_layer.keys.detach().to(device, copy=True)
+            if isinstance(getattr(original_layer, "values", None), torch.Tensor):
+                cloned_layer.values = original_layer.values.detach().to(device, copy=True)
+            if hasattr(cloned_layer, "dtype") and isinstance(getattr(cloned_layer, "keys", None), torch.Tensor):
+                cloned_layer.dtype = cloned_layer.keys.dtype
+            if hasattr(cloned_layer, "device") and isinstance(getattr(cloned_layer, "keys", None), torch.Tensor):
+                cloned_layer.device = cloned_layer.keys.device
+            new_cache.layers.append(cloned_layer)
+    else:
+        new_cache.key_cache = []
+        new_cache.value_cache = []
+        for idx in range(len(cache.key_cache)):
+            key, value = cache.key_cache[idx], cache.value_cache[idx]
+            new_cache.key_cache.append(key.detach().to(device, copy=True) if isinstance(key, torch.Tensor) else key)
+            new_cache.value_cache.append(value.detach().to(device, copy=True) if isinstance(value, torch.Tensor) else value)
+    for attr in ("offloading", "only_non_sliding", "prefetch_stream", "layer_class_to_replicate"):
+        if hasattr(cache, attr):
+            setattr(new_cache, attr, getattr(cache, attr))
+    if hasattr(cache, "_seen_tokens"):
+        _set_seen_tokens(new_cache, getattr(cache, "_seen_tokens"))
+    return new_cache
+
+
 def _move_tensor_tree(value: Any, device: Union[str, torch.device]) -> Any:
     """Recursively move tensors/cache payloads to the target device."""
     if isinstance(value, torch.Tensor):
-        return value.detach().to(device)
+        return value.detach().to(device, copy=True)
     if isinstance(value, DynamicCache):
-        return value.copy().to(device)
+        return _copy_cache_to_device(value, device)
     if isinstance(value, dict):
         return {key: _move_tensor_tree(item, device) for key, item in value.items()}
     if isinstance(value, list):
@@ -1002,7 +1033,7 @@ class KVCOMMEngine:
             return None
         if entry.get("anchor_signature") != signature:
             return None
-        return _move_tensor_tree(entry, self._compute_device())
+        return _move_tensor_tree(entry, self._anchor_storage_device())
 
     def _set_cached_anchor_weights(
         self,
@@ -1034,42 +1065,49 @@ class KVCOMMEngine:
         placeholder_len: int,
         temperature: float,
     ) -> Optional[Dict[str, torch.Tensor]]:
-        """Compute attention-like weights between the real placeholder segment and stored anchors."""
+        """Compute anchor weights without stacking full anchor KV tensors."""
         if not anchor_indices:
             return None
-        used_anchors = [anchor_list[idx] for idx in anchor_indices]
 
-        anchor_key_placeholder = torch.stack(
-            [anchor["ph_key_embedding"][..., -placeholder_len:, :] for anchor in used_anchors]
-        )
-        anchor_value_placeholder = torch.stack(
-            [anchor["ph_value_embedding"][..., -placeholder_len:, :] for anchor in used_anchors]
-        )
         real_key_placeholder = real_key_embedding[..., -placeholder_len:, :]
         real_value_placeholder = real_value_embedding[..., -placeholder_len:, :]
+        sims_key_prefix: List[torch.Tensor] = []
+        sims_value_prefix: List[torch.Tensor] = []
+        sims_key_placeholder: List[torch.Tensor] = []
+        sims_value_placeholder: List[torch.Tensor] = []
 
-        sims_key_prefix = (real_key_placeholder.unsqueeze(0) - anchor_key_placeholder).norm(2, dim=-2)
-        weights_key_prefix = torch.softmax(-sims_key_prefix.float() / temperature, dim=0).unsqueeze(-2)
+        for idx in anchor_indices:
+            anchor = anchor_list[idx]
+            anchor_key_tail = anchor["ph_key_embedding"][..., -placeholder_len:, :]
+            anchor_value_tail = anchor["ph_value_embedding"][..., -placeholder_len:, :]
+            sims_key_prefix.append((real_key_placeholder - anchor_key_tail).norm(2, dim=-2))
+            sims_value_prefix.append((real_value_placeholder - anchor_value_tail).norm(2, dim=-2))
 
-        sims_val_prefix = (real_value_placeholder.unsqueeze(0) - anchor_value_placeholder).norm(2, dim=-2)
-        weights_value_prefix = torch.softmax(-sims_val_prefix.float() / temperature, dim=0).unsqueeze(-2)
+            anchor_key_head = anchor["ph_key_embedding"][..., :placeholder_len, :]
+            anchor_value_head = anchor["ph_value_embedding"][..., :placeholder_len, :]
+            sims_key_placeholder.append(
+                (real_key_placeholder - anchor_key_head).abs().mean(
+                    dim=(-5, -4, -3, -1), keepdim=True
+                )
+            )
+            sims_value_placeholder.append(
+                (real_value_placeholder - anchor_value_head).abs().mean(
+                    dim=(-5, -4, -3, -1), keepdim=True
+                )
+            )
 
-        anchor_key_placeholder = torch.stack(
-            [anchor["ph_key_embedding"][..., :placeholder_len, :] for anchor in used_anchors]
+        weights_key_prefix = torch.softmax(
+            -torch.stack(sims_key_prefix).float() / temperature, dim=0
+        ).unsqueeze(-2)
+        weights_value_prefix = torch.softmax(
+            -torch.stack(sims_value_prefix).float() / temperature, dim=0
+        ).unsqueeze(-2)
+        weights_key_placeholder = torch.softmax(
+            -torch.stack(sims_key_placeholder).float() / temperature, dim=0
         )
-        anchor_value_placeholder = torch.stack(
-            [anchor["ph_value_embedding"][..., :placeholder_len, :] for anchor in used_anchors]
+        weights_value_placeholder = torch.softmax(
+            -torch.stack(sims_value_placeholder).float() / temperature, dim=0
         )
-
-        sims_key_placeholder = (
-            real_key_placeholder.unsqueeze(0) - anchor_key_placeholder
-        ).abs().mean(dim=(-5, -4, -3, -1), keepdim=True)
-        weights_key_placeholder = torch.softmax(-sims_key_placeholder.float() / temperature, dim=0)
-
-        sims_val_placeholder = (
-            real_value_placeholder.unsqueeze(0) - anchor_value_placeholder
-        ).abs().mean(dim=(-5, -4, -3, -1), keepdim=True)
-        weights_value_placeholder = torch.softmax(-sims_val_placeholder.float() / temperature, dim=0)
 
         return {
             "anchor_index": anchor_indices,
@@ -1078,6 +1116,27 @@ class KVCOMMEngine:
             "weights_key_for_placeholder": weights_key_placeholder.detach(),
             "weights_value_for_placeholder": weights_value_placeholder.detach(),
         }
+
+    def _weighted_anchor_delta_sum(
+        self,
+        anchor_list: List[Dict[str, Any]],
+        anchor_indices: List[int],
+        weights: torch.Tensor,
+        key: str,
+        *,
+        placeholder_len: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Accumulate weighted anchor deltas without stacking full delta tensors."""
+        total: Optional[torch.Tensor] = None
+        for weight_pos, anchor_idx in enumerate(anchor_indices):
+            delta = anchor_list[anchor_idx][key]
+            if placeholder_len is not None:
+                delta = delta[..., :placeholder_len, :]
+            weighted = weights[weight_pos].to(delta.device) * delta
+            total = weighted if total is None else total + weighted
+        if total is None:
+            raise ValueError("anchor_indices must not be empty")
+        return total
 
     def offset_kv_cache_pair(
         self,
@@ -1095,10 +1154,13 @@ class KVCOMMEngine:
             self._log_warning("real_placeholder_kv_cache has no tokens, skip updating.")
             return base_placeholder_cache, base_prefix_cache
 
+        compute_device = self._anchor_storage_device()
+        base_placeholder_cache = _move_tensor_tree(base_placeholder_cache, compute_device)
+        base_prefix_cache = _move_tensor_tree(base_prefix_cache, compute_device)
         real_key_embedding, real_value_embedding = self._stack_cache_tensors(base_placeholder_cache)
 
         anchor_signature = self.anchor_signature(anchor_list)
-        anchor_list_on_device = self._materialize_anchor_entries(anchor_list)
+        anchor_list_on_device = self._materialize_anchor_entries(anchor_list, device=compute_device)
 
         cache_entry = self._get_cached_anchor_weights(
             request_uid,
@@ -1139,39 +1201,32 @@ class KVCOMMEngine:
         weights_key_for_placeholder = cache_entry["weights_key_for_placeholder"]
         weights_value_for_placeholder = cache_entry["weights_value_for_placeholder"]
 
-        prefix_key_delta_stack = torch.stack(
-            [anchor_list_on_device[i][f"{self.llm.node_id}_pf_key_delta"] for i in anchor_index]
+        layer_total_delta_key_for_prefix = self._weighted_anchor_delta_sum(
+            anchor_list_on_device,
+            anchor_index,
+            weights_key_for_prefix,
+            f"{self.llm.node_id}_pf_key_delta",
         )
-        layer_total_delta_key_for_prefix = (
-            weights_key_for_prefix * prefix_key_delta_stack
-        ).sum(0)
-
-        prefix_value_delta_stack = torch.stack(
-            [anchor_list_on_device[i][f"{self.llm.node_id}_pf_value_delta"] for i in anchor_index]
+        layer_total_value_delta_for_prefix = self._weighted_anchor_delta_sum(
+            anchor_list_on_device,
+            anchor_index,
+            weights_value_for_prefix,
+            f"{self.llm.node_id}_pf_value_delta",
         )
-        layer_total_value_delta_for_prefix = (
-            weights_value_for_prefix * prefix_value_delta_stack
-        ).sum(0)
-
-        placeholder_key_delta_stack = torch.stack(
-            [
-                anchor_list_on_device[i][f"{self.llm.node_id}_ph_key_delta"][..., :placeholder_len, :]
-                for i in anchor_index
-            ]
+        layer_total_delta_key_for_placeholder = self._weighted_anchor_delta_sum(
+            anchor_list_on_device,
+            anchor_index,
+            weights_key_for_placeholder,
+            f"{self.llm.node_id}_ph_key_delta",
+            placeholder_len=placeholder_len,
         )
-        layer_total_delta_key_for_placeholder = (
-            weights_key_for_placeholder * placeholder_key_delta_stack
-        ).sum(0)
-
-        placeholder_value_delta_stack = torch.stack(
-            [
-                anchor_list_on_device[i][f"{self.llm.node_id}_ph_value_delta"][..., :placeholder_len, :]
-                for i in anchor_index
-            ]
+        layer_total_value_delta_for_placeholder = self._weighted_anchor_delta_sum(
+            anchor_list_on_device,
+            anchor_index,
+            weights_value_for_placeholder,
+            f"{self.llm.node_id}_ph_value_delta",
+            placeholder_len=placeholder_len,
         )
-        layer_total_value_delta_for_placeholder = (
-            weights_value_for_placeholder * placeholder_value_delta_stack
-        ).sum(0)
 
         new_placeholder_cache = type(base_placeholder_cache)()
         updated_placeholder_key = (
@@ -1648,6 +1703,7 @@ class KVCOMMEngine:
         )
 
         seg_cache = new_ph.concat_([new_pf])
+        seg_cache = _move_tensor_tree(seg_cache, self._compute_device())
         seg_token_ids = concat(self.trim_token_ids(m["ph_cache_ids"], m["drop_num"]), m["pf_ids"])
 
         return m["idx"], seg_cache, seg_token_ids

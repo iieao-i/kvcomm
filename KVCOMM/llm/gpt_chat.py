@@ -1381,15 +1381,25 @@ class LLMChat(LLM):
         if preprocess_start is not None:
             ttft_value += preprocess_latency
 
+        seq = outputs.sequences.detach().cpu()
         full_kv_cache = outputs.past_key_values
+        full_kv_cache_cpu = self._offload_kv_payload(full_kv_cache)
+        base_cache_cpu = (
+            self._offload_kv_payload(merged_prefix_kv)
+            if mode == "dense_prefill"
+            else None
+        )
+        generation_kwargs.pop("past_key_values", None)
+        del outputs, full_kv_cache, merged_prefix_kv
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
         if mode == "dense_prefill":
-            base_cache = merged_prefix_kv
-            real_cache = full_kv_cache.slice(start=0, end=prefix_token_length)
+            real_cache = full_kv_cache_cpu.slice(start=0, end=prefix_token_length)
             real_placeholder_cache, real_prefix_cache = real_cache.split_cache_by_placeholders(
                 placeholder_indices
             )
-            base_placeholder_cache, base_prefix_cache = base_cache.split_cache_by_placeholders(
+            base_placeholder_cache, base_prefix_cache = base_cache_cpu.split_cache_by_placeholders(
                 placeholder_indices
             )
             self.kv_engine.set_anchor(
@@ -1403,8 +1413,12 @@ class LLMChat(LLM):
                 max_anchor_num=max_anchor_num,
                 window_length=window_length,
             )
+            del real_cache, base_cache_cpu
 
-        response_kv_cache = full_kv_cache.slice_(start=prefix_token_length)
+        response_kv_cache_cpu = full_kv_cache_cpu.slice_(start=prefix_token_length)
+        del full_kv_cache_cpu
+        response_kv_cache = self._materialize_kv_payload(response_kv_cache_cpu)
+        del response_kv_cache_cpu
         response_kv_cache = self.kv_engine.apply_rotary_pos_emb(
             response_kv_cache,
             offset=-prefix_token_length,
@@ -1415,10 +1429,9 @@ class LLMChat(LLM):
         resp_ids = mem.setdefault("response_ids", {})
         resp_drop = mem.setdefault("response_drop_num", {})
 
-        seq = outputs.sequences
         response_tokens = seq[:, prefix_token_length:-1]
         attn_len = response_tokens.size(1)
-        response_mask = torch.ones(seq.size(0), attn_len, device=self.model.device)
+        response_mask = torch.ones(seq.size(0), attn_len, device=seq.device)
 
         current_key = f"agent_{self.node_id}_current"
         anchor_bucket = state.anchors.setdefault(current_key, {})
@@ -1474,7 +1487,7 @@ class LLMChat(LLM):
                 bucket_entry[0] = anchor_active_list[idx]
 
         response_message = self.tokenizer.decode(
-            outputs.sequences[0, prefix_token_length:],
+            seq[0, prefix_token_length:],
             skip_special_tokens=True,
         )
         prompt_preview = self.tokenizer.decode(
@@ -1706,10 +1719,19 @@ class LLMChat(LLM):
             logger.opt(colors=True).info(
                 f"<green>Agent {self.node_id} Role {self.role} Message {_escape_loguru_markup(message)} KVCOMM E2E Latency: {kvcomm_end_to_end_latency:.4f}s TTFT: {kvcomm_ttft_value:.4f}s (Preprocess: {preprocess_latency:.4f}s)</green>",
             )
+        seq = outputs.sequences.detach().cpu()
         full_kv_cache = outputs.past_key_values
-
+        full_kv_cache_cpu = self._offload_kv_payload(full_kv_cache)
+        base_cache_cpu = (
+            self._offload_kv_payload(merged_prefix_kv)
+            if mode == "dense_prefill"
+            else None
+        )
         generation_kwargs.pop("past_key_values", None)
+        del outputs, full_kv_cache
         torch.cuda.synchronize()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         ttft_tracer = _TTFTTracer(prefix_token_length)
         generation_kwargs["stopping_criteria"] = StoppingCriteriaList([ttft_tracer])
         ttft_tracer.reset(prefix_token_length)
@@ -1727,13 +1749,15 @@ class LLMChat(LLM):
             ttft_value = kvcomm_ttft_value
         else:
             ttft_value = dense_prefill_ttft
+        del merged_prefix_kv
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         if mode == "dense_prefill":
-            base_cache = merged_prefix_kv
-            real_cache = full_kv_cache.slice(start=0, end=prefix_token_length)
+            real_cache = full_kv_cache_cpu.slice(start=0, end=prefix_token_length)
             real_placeholder_cache, real_prefix_cache = real_cache.split_cache_by_placeholders(
                 placeholder_indices
             )
-            base_placeholder_cache, base_prefix_cache = base_cache.split_cache_by_placeholders(
+            base_placeholder_cache, base_prefix_cache = base_cache_cpu.split_cache_by_placeholders(
                 placeholder_indices
             )
             self.kv_engine.set_anchor(
@@ -1747,7 +1771,11 @@ class LLMChat(LLM):
                 max_anchor_num=max_anchor_num,
                 window_length=window_length,
             )
-        response_kv_cache = full_kv_cache.slice_(start=prefix_token_length)
+            del real_cache, base_cache_cpu
+        response_kv_cache_cpu = full_kv_cache_cpu.slice_(start=prefix_token_length)
+        del full_kv_cache_cpu
+        response_kv_cache = self._materialize_kv_payload(response_kv_cache_cpu)
+        del response_kv_cache_cpu
         response_kv_cache = self.kv_engine.apply_rotary_pos_emb(
             response_kv_cache,
             offset=-prefix_token_length,
@@ -1758,10 +1786,9 @@ class LLMChat(LLM):
         resp_ids = mem.setdefault("response_ids", {})
         resp_drop = mem.setdefault("response_drop_num", {})
 
-        seq = outputs.sequences
         response_tokens = seq[:, prefix_token_length:-1]
         attn_len = response_tokens.size(1)
-        response_mask = torch.ones(seq.size(0), attn_len, device=self.model.device)
+        response_mask = torch.ones(seq.size(0), attn_len, device=seq.device)
 
         current_key = f"agent_{self.node_id}_current"
         anchor_bucket = state.anchors.setdefault(current_key, {})
@@ -1818,7 +1845,7 @@ class LLMChat(LLM):
                 bucket_entry[0] = anchor_active_list[idx]
 
         response_message = self.tokenizer.decode(
-            outputs.sequences[0, prefix_token_length:],
+            seq[0, prefix_token_length:],
             skip_special_tokens=True,
         )
         prompt_preview = self.tokenizer.decode(
