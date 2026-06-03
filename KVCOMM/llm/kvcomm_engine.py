@@ -1535,7 +1535,7 @@ class KVCOMMEngine:
         if not args:
             return anchor_store
 
-        results = list(self.llm._map_in_pool(_make_anchor, args, timeout=30))
+        results = list(self.llm._map_in_pool(_make_anchor, args, timeout=self.llm.config.worker_timeout))
         results.sort(key=lambda x: x[0])
         anchor_dict = {i: entry for i, entry in results}
 

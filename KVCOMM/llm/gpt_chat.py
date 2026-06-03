@@ -1301,7 +1301,7 @@ class LLMChat(LLM):
         if mode == "dense_prefill":
             tasks = [(message, m) for m in meta]
             results = list(
-                self._map_in_pool(self.kv_engine.process_anchor, tasks, timeout=30)
+                self._map_in_pool(self.kv_engine.process_anchor, tasks, timeout=self.config.worker_timeout)
             )
         elif mode == "kv_reuse":
             anchors_for_node = state.anchors
@@ -1314,7 +1314,7 @@ class LLMChat(LLM):
                 )
                 for m in meta
             ]
-            results = list(self._map_in_pool(self.kv_engine.update_kv_cache_segment, tasks, timeout=30))
+            results = list(self._map_in_pool(self.kv_engine.update_kv_cache_segment, tasks, timeout=self.config.worker_timeout))
         else:
             raise ValueError(f"Unsupported mode '{mode}' for agen_kvcomm.")
 
@@ -1639,7 +1639,7 @@ class LLMChat(LLM):
         if mode == "dense_prefill":
             tasks = [(message, m) for m in meta]
             results = list(
-                self._map_in_pool(self.kv_engine.process_anchor, tasks, timeout=30)
+                self._map_in_pool(self.kv_engine.process_anchor, tasks, timeout=self.config.worker_timeout)
             )
         elif mode == "kv_reuse":
             anchors_for_node = state.anchors
@@ -1652,7 +1652,7 @@ class LLMChat(LLM):
                 )
                 for m in meta
             ]
-            results = list(self._map_in_pool(self.kv_engine.update_kv_cache_segment, tasks, timeout=30))
+            results = list(self._map_in_pool(self.kv_engine.update_kv_cache_segment, tasks, timeout=self.config.worker_timeout))
         else:
             raise ValueError(f"Unsupported mode '{mode}' for agen_kvcomm.")
 
