@@ -1,0 +1,10 @@
+# Generated/local files
+logs/
+runs/
+result/
+models/
+paper/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.log
